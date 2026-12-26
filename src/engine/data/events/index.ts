@@ -9,6 +9,7 @@ import { HEARTLAND_EVENTS } from "./heartland";
 import { PARADISE_EVENTS } from "./paradise";
 import { PEOPLE_EVENTS } from "./people";
 import { ROAD_EVENTS } from "./road";
+import { ROADSHOW_EVENTS } from "./roadshow";
 import { WEST_EVENTS } from "./west";
 
 export const EVENTS: GameEvent[] = [
@@ -19,6 +20,7 @@ export const EVENTS: GameEvent[] = [
   ...EAST_EVENTS,
   ...PEOPLE_EVENTS,
   ...ROAD_EVENTS,
+  ...ROADSHOW_EVENTS,
   ...PARADISE_EVENTS,
   ...FACTION_EVENTS,
   ...CHAIN_EVENTS

@@ -4,7 +4,7 @@ import { newGame, type Difficulty } from "../src/engine";
 import { hashString } from "../src/engine/rng";
 import { BOTS, playRun, type BotName, type RunResult } from "./bots";
 
-const TARGETS: Record<Difficulty, [number, number]> = { easy: [0.55, 0.65], normal: [0.3, 0.4], hard: [0.1, 0.15] };
+const TARGETS: Record<Difficulty, [number, number]> = { easy: [0.8, 0.9], normal: [0.6, 0.7], hard: [0.25, 0.35] };
 
 function arg(name: string, fallback: string): string {
   const i = process.argv.indexOf(`--${name}`);
@@ -23,7 +23,7 @@ let outOfTarget = 0;
 
 for (const bot of bots) {
   console.log(`\n=== ${bot} bot, ${runs.toLocaleString()} runs per difficulty ===`);
-  console.log("difficulty  win rate  target       avg days (win / all)  survivors  hungry/dry/arrests  unique events  how runs end (losses)");
+  console.log("difficulty  win rate  target       avg days (win / all)  survivors  hungry/dry/arrests  unique events  est. min  how runs end (losses)");
   for (const difficulty of difficulties) {
     const results: RunResult[] = [];
     const t0 = performance.now();
@@ -39,15 +39,15 @@ for (const bot of bots) {
       .map(([c, n]) => `${c} ${pct(n / Math.max(1, runs - wins.length))}`).join(", ");
     const [lo, hi] = TARGETS[difficulty];
     const inTarget = rate >= lo && rate <= hi;
-    if (bot === "smart" && !inTarget) outOfTarget++;
+    if (bot === "casual" && !inTarget) outOfTarget++;
     console.log(
-      `${difficulty.padEnd(10)}  ${pct(rate).padStart(8)}  ${`${pct(lo)}-${pct(hi)}`.padEnd(11)}${bot === "smart" ? (inTarget ? "✓" : "✗") : " "}` +
+      `${difficulty.padEnd(10)}  ${pct(rate).padStart(8)}  ${`${pct(lo)}-${pct(hi)}`.padEnd(11)}${bot === "casual" ? (inTarget ? "✓" : "✗") : " "}` +
       `  ${mean(wins.map(r => r.days)).toFixed(1).padStart(8)} / ${mean(results.map(r => r.days)).toFixed(1).padEnd(9)}` +
       `  ${mean(wins.map(r => r.survivors)).toFixed(2).padStart(9)}  ${`${mean(results.map(r => r.starvingDays)).toFixed(1)}/${mean(results.map(r => r.dryDays)).toFixed(1)}/${mean(results.map(r => r.arrests)).toFixed(2)}`.padStart(18)}` +
-      `  ${mean(results.map(r => r.uniqueEvents)).toFixed(1).padStart(13)}  ${top}` +
+      `  ${mean(results.map(r => r.uniqueEvents)).toFixed(1).padStart(13)}  ${mean(wins.map(r => (r.days * 6 + r.eventsSeen * 24 + r.stops * 40 + 125) / 60)).toFixed(0).padStart(8)}  ${top}` +
       `   (${((performance.now() - t0) / 1000).toFixed(1)}s)`
     );
   }
 }
-console.log("\nTargets apply to the smart bot (a careful player). Casual approximates a first-timer; random is a floor.");
+console.log("\nTargets apply to the casual bot (a first-timer who skips every minigame). Smart is a careful player; random is a floor.\nMinutes are estimated from what a winning run contains: 6s per drive, 24s per event, 40s per stop, 25s per minigame (about 5).");
 if (process.argv.includes("--strict") && outOfTarget) process.exit(1);

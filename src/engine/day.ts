@@ -1,9 +1,10 @@
 // A day on the road: weather, driving, fuel, wear, food, health, conditions, arrival.
-import { CONDITIONS, DIFFICULTY, HEAT, PACE, RATIONS, RULES, VAN, WEATHER, WEATHER_ODDS } from "./config";
+import { CONDITIONS, DIFFICULTY, HEAT, RULES, TRAVEL, VAN, WEATHER, WEATHER_ODDS } from "./config";
 import { conditionsMet, pickEvent, startEvent } from "./encounter";
 import { BANTER_CHANCE, checkpointVignette, pickBanter } from "./flavor";
+import { resolveCheck } from "./play";
 import type { Rng } from "./rng";
-import { averageHealth, calendar, currentStop, EVENTS_BY_ID, fuelCapacity, living, nextStop } from "./selectors";
+import { averageHealth, calendar, currentStop, decreeOf, EVENTS_BY_ID, fuelCapacity, hazardOdds, hazardToday, living, nextStop } from "./selectors";
 import type { Condition, GameEvent, GameState, Stop, Weather } from "./types";
 import { addHeat, checkWipe, clamp, finishAtGoal, log, markDeaths, round1, setFlag } from "./util";
 
@@ -17,27 +18,32 @@ export function rollWeather(s: GameState, rng: Rng): Weather {
   return "clear";
 }
 
-export function travel(s: GameState, rng: Rng): boolean {
+export function travel(s: GameState, rng: Rng, play?: number): boolean {
   const cfg = DIFFICULTY[s.difficulty];
+  const law = decreeOf(s);
+  // The day's road hazard: dodge it by hand, or leave it to the driver's odds.
+  const hazard = hazardToday(s);
+  const dodge = hazard ? resolveCheck(s, rng, hazardOdds(s), play) : null;
   s.day += 1;
   s.weather = rollWeather(s, rng);
 
   // Arrested: the day is spent pulled over; the arrest event decides what happens.
   if (s.heat >= HEAT.arrest) {
     const day = endOfDay(s, rng, "road");
-    s.lastDay = { day: s.day, miles: 0, foodEaten: day.eaten, fuelUsed: 0, weather: s.weather, starving: day.starving, outOfFuel: false, passed: [], arrived: null, deaths: day.deaths, newConditions: day.newConditions, banter: null, vignette: null };
+    s.lastDay = { day: s.day, miles: 0, foodEaten: day.eaten, fuelUsed: 0, weather: s.weather, starving: day.starving, outOfFuel: false, passed: [], arrived: null, deaths: day.deaths, newConditions: day.newConditions, banter: null, vignette: null, hazard: null };
     if (checkWipe(s)) return true;
     s.stats.arrests += 1;
     startEvent(s, rng, EVENTS_BY_ID.get("arrest")!, (nextStop(s) ?? currentStop(s)).name, "road");
     return true;
   }
 
-  const pace = PACE[s.pace];
+  const pace = TRAVEL[s.travel];
   const wx = WEATHER[s.weather];
   let miles = (cfg.milesPerDay + rng.int(-cfg.milesJitter, cfg.milesJitter)) * pace.miles * wx.miles;
   if (s.upgrades.includes("vehicle")) miles += RULES.vehicleMiles;
   if (averageHealth(s) < RULES.lowHealthAvg) miles *= RULES.lowHealthSpeed;
   if (s.van <= 0) miles *= VAN.wreckedSpeed;
+  if (dodge?.ace) miles += 20;
   miles = Math.max(1, Math.round(miles));
 
   // Fuel. If the tank runs dry partway, the rest of the day is pushing and hitching.
@@ -77,24 +83,30 @@ export function travel(s: GameState, rng: Rng): boolean {
     }
   }
   s.totalMiles += moved;
-  if (passed.length) addHeat(s, HEAT.checkpointPass * passed.length);
+  if (passed.length) addHeat(s, (HEAT.checkpointPass + (law.checkpointHeat ?? 0)) * passed.length);
 
   // Van wear. A mechanic in the party slows it.
   const mechanic = living(s).some(m => m.skill === "mechanical") ? RULES.mechanicVanSave : 0;
   s.van = clamp(s.van - Math.max(0, pace.van + wx.van + rng.int(0, 1) - mechanic), 0, 100);
+  if (hazard && dodge && !dodge.success) {
+    s.van = clamp(s.van - hazard.van, 0, 100);
+    if (hazard.morale) for (const m of living(s)) m.morale = clamp(m.morale - hazard.morale, 0, 100);
+  }
   const breakdown = s.van > 0 && s.van < VAN.breakdownBelow && rng.chance(VAN.breakdownChance);
 
   const day = endOfDay(s, rng, "road");
   s.lastDay = {
     day: s.day, miles: moved, foodEaten: day.eaten, fuelUsed: round1(fuelUsed), weather: s.weather,
     starving: day.starving, outOfFuel, passed: passed.map(p => p.name), arrived: arrived?.name ?? null,
-    deaths: day.deaths, newConditions: day.newConditions, banter: null, vignette: null
+    deaths: day.deaths, newConditions: day.newConditions, banter: null, vignette: null,
+    hazard: hazard && dodge ? { text: dodge.success ? hazard.success : hazard.failure, success: dodge.success, ace: dodge.ace } : null
   };
 
   s.lastDay.vignette = checkpointVignette(s, passed, rng);
 
   const lines = [`Drove ${moved} miles${s.weather !== "clear" ? ` through ${wx.label.toLowerCase()}` : ""}.`];
   if (passed.length) lines.push(`Passed ${passed.map(p => p.name).join(" and ")}.`);
+  if (s.lastDay.hazard) lines.push(s.lastDay.hazard.text);
   if (outOfFuel) lines.push("Ran out of gas and finished the day on foot.");
   if (day.starving) lines.push("Not enough food to go around.");
   lines.push(...day.newConditions);
@@ -103,10 +115,20 @@ export function travel(s: GameState, rng: Rng): boolean {
 
   if (checkWipe(s)) return true;
 
+  // Someone always has something to say about the drive.
+  if (rng.chance(BANTER_CHANCE)) {
+    const banter = pickBanter(s, rng);
+    if (banter) {
+      s.lastDay.banter = banter;
+      log(s, { title: banter.name, text: banter.text });
+    }
+  }
+
   if (arrived?.kind === "goal") { finishAtGoal(s); return true; }
 
   if (arrived?.kind === "paradise") {
-    const boost = 1 + RULES.resistanceBonus * Math.max(0, s.rep.resistance) / 100;
+    s.flags = s.flags.filter(f => f !== "sos-used");
+    const boost = (law.cityBonus ?? 1) * (1 + RULES.resistanceBonus * Math.max(0, s.rep.resistance) / 100);
     const bonus = Math.round(rng.int(cfg.cityBonus[0], cfg.cityBonus[1]) * boost);
     s.money += bonus;
     log(s, { title: "Sympathizers", text: `Locals in ${arrived.name} press $${bonus} into your hands.`, deltas: [{ label: "Money", value: bonus, unit: "$" }] });
@@ -138,20 +160,12 @@ export function travel(s: GameState, rng: Rng): boolean {
   if (!ev && outOfFuel) ev = EVENTS_BY_ID.get("on-fumes");
   if (!ev && breakdown) ev = EVENTS_BY_ID.get("breakdown");
   if (!ev && checkpoint) ev = pickEvent(s, rng, "road", checkpoint.region, "checkpoint");
-  if (!ev && rng.chance(cfg.eventChance)) ev = pickEvent(s, rng, "road", heading.region);
+  if (!ev && rng.chance(cfg.eventChance + (law.events ?? 0))) ev = pickEvent(s, rng, "road", heading.region);
 
   if (ev) {
     startEvent(s, rng, ev, (checkpoint ?? heading).name, "road");
   } else {
     s.phase = { kind: "road" };
-    // Quiet day: someone talks.
-    if (rng.chance(BANTER_CHANCE)) {
-      const banter = pickBanter(s, rng);
-      if (banter) {
-        s.lastDay = { ...s.lastDay, banter };
-        log(s, { title: banter.name, text: banter.text });
-      }
-    }
   }
   return true;
 }
@@ -164,14 +178,13 @@ export interface DayResult { eaten: number; starving: boolean; deaths: string[];
  */
 export function endOfDay(s: GameState, rng: Rng, mode: "road" | "rest" | "motel"): DayResult {
   const cfg = DIFFICULTY[s.difficulty];
-  const pace = mode === "road" ? PACE[s.pace] : PACE.steady;
-  const rations = RATIONS[s.rations];
+  const pace = mode === "road" ? TRAVEL[s.travel] : TRAVEL.steady;
   const wx = mode === "road" ? WEATHER[s.weather] : WEATHER.clear;
   const alive = living(s);
   const doctor = alive.some(m => m.skill === "medical");
 
   // Food
-  const need = alive.length * cfg.foodPerPerson * rations.food * (s.upgrades.includes("pantry") ? RULES.pantryFood : 1);
+  const need = alive.length * cfg.foodPerPerson * pace.food * (decreeOf(s).eat ?? 1) * (s.upgrades.includes("pantry") ? RULES.pantryFood : 1);
   let fed = 1;
   let eaten = need;
   if (s.food >= need) {
@@ -197,8 +210,8 @@ export function endOfDay(s: GameState, rng: Rng, mode: "road" | "rest" | "motel"
     } else if (mode === "motel" && !starving) {
       m.health += RULES.motelHealth;
     } else {
-      m.health -= rng.int(cfg.healthDrain[0], cfg.healthDrain[1]) + pace.health + rations.health + wx.health;
-      m.morale -= rng.int(cfg.moraleDrain[0], cfg.moraleDrain[1]) + pace.morale + rations.morale + wx.morale;
+      m.health -= rng.int(cfg.healthDrain[0], cfg.healthDrain[1]) + pace.health + wx.health;
+      m.morale -= rng.int(cfg.moraleDrain[0], cfg.moraleDrain[1]) + pace.morale + (decreeOf(s).gloom ?? 0) + wx.morale;
     }
     if (m.conditions.includes("injured")) m.health -= CONDITIONS.injuredHealth;
     if (m.conditions.includes("sick")) m.health -= CONDITIONS.sickHealth;
@@ -217,7 +230,6 @@ export function endOfDay(s: GameState, rng: Rng, mode: "road" | "rest" | "motel"
       if (pace.exhaustChance && rng.chance(pace.exhaustChance)) give(m, "exhausted", " from the pace");
       else if (m.morale < RULES.lowMorale && rng.chance(CONDITIONS.lowMoraleExhaustChance)) give(m, "exhausted", "");
       if (starving && rng.chance(CONDITIONS.starvingSickChance)) give(m, "sick", " from hunger");
-      else if (rations.sickChance && rng.chance(rations.sickChance)) give(m, "sick", " on short rations");
     }
   }
 

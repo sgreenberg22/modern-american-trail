@@ -1,4 +1,4 @@
-import type { CheckDifficulty, Condition, Difficulty, Pace, Rations, Region, Season, Weather } from "./types";
+import type { CheckDifficulty, Condition, Difficulty, Region, Season, TravelMode, Weather } from "./types";
 
 export interface DifficultyConfig {
   label: string;
@@ -30,19 +30,19 @@ export interface DifficultyConfig {
 // bad and good outcomes per difficulty and should stay close to 1.0.
 export const DIFFICULTY: Record<Difficulty, DifficultyConfig> = {
   easy: {
-    label: "Easy", startMoney: 290, startFood: 50, startFuel: 22, milesPerDay: 135, milesJitter: 20, foodPerPerson: 1.95,
-    healthDrain: [1, 4], moraleDrain: [0, 2], eventChance: 0.55, checkBonus: 5, cityBonus: [65, 110],
-    harshness: 0.97, generosity: 1.05, scoreMult: 1
+    label: "Easy", startMoney: 270, startFood: 50, startFuel: 25, milesPerDay: 205, milesJitter: 20, foodPerPerson: 3.6,
+    healthDrain: [1, 5], moraleDrain: [1, 4], eventChance: 0.6, checkBonus: 8, cityBonus: [80, 125],
+    harshness: 0.85, generosity: 1.1, scoreMult: 1
   },
   normal: {
-    label: "Normal", startMoney: 290, startFood: 50, startFuel: 20, milesPerDay: 130, milesJitter: 22, foodPerPerson: 1.9,
-    healthDrain: [1, 4], moraleDrain: [1, 3], eventChance: 0.6, checkBonus: 0, cityBonus: [60, 100],
+    label: "Normal", startMoney: 275, startFood: 50, startFuel: 23, milesPerDay: 200, milesJitter: 22, foodPerPerson: 3.45,
+    healthDrain: [1, 5], moraleDrain: [1, 4], eventChance: 0.62, checkBonus: 3, cityBonus: [65, 105],
     harshness: 1, generosity: 1, scoreMult: 1.5
   },
   hard: {
-    label: "Hard", startMoney: 285, startFood: 45, startFuel: 18, milesPerDay: 125, milesJitter: 25, foodPerPerson: 2.1,
-    healthDrain: [1, 4], moraleDrain: [1, 3], eventChance: 0.65, checkBonus: -5, cityBonus: [55, 95],
-    harshness: 1.03, generosity: 0.97, scoreMult: 2.5
+    label: "Hard", startMoney: 270, startFood: 50, startFuel: 20, milesPerDay: 195, milesJitter: 25, foodPerPerson: 3.6,
+    healthDrain: [2, 4], moraleDrain: [1, 4], eventChance: 0.65, checkBonus: -2, cityBonus: [55, 95],
+    harshness: 1.08, generosity: 0.97, scoreMult: 2.5
   }
 };
 
@@ -53,18 +53,12 @@ export const CHECK_MAX = 95;
 /** Skill-check penalty when the member making the check has a condition. */
 export const CONDITION_CHECK_PENALTY: Record<Condition, number> = { injured: 20, sick: 15, exhausted: 15 };
 
-export interface PaceConfig { label: string; miles: number; health: number; morale: number; van: number; fuel: number; exhaustChance: number; blurb: string }
-export const PACE: Record<Pace, PaceConfig> = {
-  steady:   { label: "Steady",   miles: 1.0,  health: 0, morale: 0, van: 1, fuel: 1.0,  exhaustChance: 0,    blurb: "Normal speed. Easy on people and the van." },
-  hurried:  { label: "Hurried",  miles: 1.2,  health: 1, morale: 1, van: 2, fuel: 1.1,  exhaustChance: 0.04, blurb: "20% more miles. More wear on everyone." },
-  grueling: { label: "Grueling", miles: 1.4,  health: 3, morale: 2, van: 3, fuel: 1.25, exhaustChance: 0.15, blurb: "40% more miles. People get exhausted; the van suffers." }
-};
-
-export interface RationsConfig { label: string; food: number; health: number; morale: number; sickChance: number; blurb: string }
-export const RATIONS: Record<Rations, RationsConfig> = {
-  filling: { label: "Filling", food: 1.0,  health: 0, morale: 0, sickChance: 0,    blurb: "Everyone eats properly." },
-  meager:  { label: "Meager",  food: 0.75, health: 1, morale: 1, sickChance: 0,    blurb: "25% less food. Hunger takes a slow toll." },
-  bare:    { label: "Bare",    food: 0.5,  health: 3, morale: 3, sickChance: 0.03, blurb: "Half rations. Fast weight loss, and people get sick." }
+export interface TravelConfig { label: string; miles: number; food: number; health: number; morale: number; van: number; fuel: number; exhaustChance: number; blurb: string }
+/** The one travel setting: how hard you drive decides miles, meals and wear together. */
+export const TRAVEL: Record<TravelMode, TravelConfig> = {
+  scenic: { label: "Scenic", miles: 0.8, food: 0.9, health: -2, morale: -2, van: 0, fuel: 0.9, exhaustChance: 0, blurb: "Slower. Everyone recovers a little, and the van relaxes." },
+  steady: { label: "Steady", miles: 1, food: 1, health: 0, morale: 0, van: 1, fuel: 1, exhaustChance: 0, blurb: "Normal speed, normal meals, normal complaining." },
+  floor: { label: "Floor it", miles: 1.3, food: 1, health: 2, morale: 1, van: 3, fuel: 1.15, exhaustChance: 0.05, blurb: "30% more miles. People and van both wear out faster." }
 };
 
 export interface WeatherConfig { label: string; miles: number; health: number; morale: number; van: number; fuel: number }
@@ -88,10 +82,10 @@ export const WEATHER_ODDS: Record<Region, Record<Season, Partial<Record<Weather,
 };
 
 export const VAN = {
-  mpg: 24,
-  tank: 25,
+  mpg: 28,
+  tank: 30,
   /** Miles per day when the tank is empty (pushing, hitching, begging gas). */
-  dryMiles: 18,
+  dryMiles: 45,
   /** Below this condition the van can break down. */
   breakdownBelow: 30,
   breakdownChance: 0.15,
@@ -116,6 +110,24 @@ export const HEAT = {
   layLowCooldown: 25,
   motelHeat: 10
 };
+
+/** Guard rails: shortages can be fixed, and no single roll ends a run. */
+export const MERCY = {
+  /** SOS supplies, once between paradises. */
+  sosFood: 24,
+  sosFuel: 10,
+  sosHeat: 8,
+  /** Offered when food falls to this many days, or range falls short of the next gas. */
+  sosFoodDays: 2,
+  /** A hit from an event can't kill anyone who was above this. */
+  hitFloor: 12,
+  hitLeaves: 6,
+  /** Once per person per run, someone who would have died hangs on at this health. */
+  secondWind: { easy: 35, normal: 22, hard: 15 } as Record<Difficulty, number>
+};
+
+/** Playing a minigame: 0-1 score. At PASS you succeed outright; at ACE you also earn a bonus. */
+export const PLAY = { pass: 0.5, ace: 0.85, offerChance: 0.7, hazardChance: 0.4 };
 
 export const CONDITIONS = {
   injuredHealth: 1,

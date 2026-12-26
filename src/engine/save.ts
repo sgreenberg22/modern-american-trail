@@ -57,8 +57,9 @@ const GameStateSchema = z.object({
   stopIndex: z.number().check(z.int(), z.gte(0)),
   milesIntoLeg: nonneg(),
   totalMiles: nonneg(),
-  pace: z.enum(["steady", "hurried", "grueling"]),
-  rations: z.enum(["filling", "meager", "bare"]),
+  travel: z.enum(["scenic", "steady", "floor"]),
+  decree: z.string(),
+  recentEvents: z.array(z.string()),
   food: nonneg(),
   money: nonneg(),
   fuel: nonneg().check(z.lte(100)),
@@ -84,12 +85,13 @@ const GameStateSchema = z.object({
     day: num(), miles: num(), foodEaten: num(), fuelUsed: num(), weather: z.enum(WEATHERS), starving: z.boolean(), outOfFuel: z.boolean(),
     passed: z.array(z.string()), arrived: z.nullable(z.string()), deaths: z.array(z.string()), newConditions: z.array(z.string()),
     banter: z.nullable(z.object({ name: z.string(), text: z.string() })),
-    vignette: z.nullable(z.object({ title: z.string(), text: z.string() }))
+    vignette: z.nullable(z.object({ title: z.string(), text: z.string() })),
+    hazard: z.nullable(z.object({ text: z.string(), success: z.boolean(), ace: z.boolean() }))
   })),
   phase: Phase,
   stats: z.object({
     eventsSeen: nonneg(), checksPassed: nonneg(), checksFailed: nonneg(), foodShortDays: nonneg(),
-    dryDays: nonneg(), maxHeat: nonneg(), arrests: nonneg()
+    dryDays: nonneg(), maxHeat: nonneg(), arrests: nonneg(), gamesPlayed: nonneg(), aces: nonneg(), sos: nonneg()
   })
 });
 
@@ -137,6 +139,14 @@ const MIGRATIONS: Record<number, (raw: Record<string, unknown>) => Record<string
     const items = Object.fromEntries(Object.entries((raw.items ?? {}) as Record<string, number>).filter(([, n]) => n > 0));
     const lastDay = raw.lastDay ? { ...(raw.lastDay as object), banter: null, vignette: null } : null;
     return { ...raw, items, lastDay, seenBanter: [], seenVignettes: [], queuedDay: raw.queuedEvent ? 0 : null };
+  },
+  // v5 -> v6 (3D overhaul): one travel setting replaces pace and rations; decrees, hazards, minigame stats.
+  5: (raw) => {
+    const { pace, rations, ...rest } = raw;
+    void rations;
+    const travel = pace === "hurried" || pace === "grueling" ? "floor" : "steady";
+    const lastDay = raw.lastDay ? { ...(raw.lastDay as object), hazard: null } : null;
+    return { ...rest, travel, decree: "none", recentEvents: [], lastDay, stats: { ...(raw.stats as object), gamesPlayed: 0, aces: 0, sos: 0 } };
   }
 };
 

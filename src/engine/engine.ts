@@ -2,16 +2,17 @@
 // the action to the copy, and returns it. Invalid actions return the input unchanged.
 import { DIFFICULTY } from "./config";
 import { CHARACTERS, KITS, PARTY_SIZE } from "./data/characters";
+import { DECREES } from "./data/decrees";
 import { buildRoute } from "./data/route";
 import { travel } from "./day";
 import { choose } from "./encounter";
 import { hashString, Rng } from "./rng";
-import { fuelCapacity } from "./selectors";
-import { buy, buyUpgrade, landmarkAction, repair, rest, sell, settle, useItem } from "./town";
+import { decreeOf, fuelCapacity } from "./selectors";
+import { buy, buyUpgrade, callForHelp, landmarkAction, repair, rest, sell, settle, useItem } from "./town";
 import type { Action, Difficulty, GameState, ItemId, Member } from "./types";
 import { clamp, cloneForStep, log } from "./util";
 
-export const STATE_VERSION = 5;
+export const STATE_VERSION = 6;
 
 // ------------------------------------------------------------------ new game
 
@@ -24,9 +25,11 @@ export interface NewGameOptions {
   /** Departure month 1-12; defaults to a seeded month between April and September. */
   startMonth?: number;
   daily?: string | null;
+  /** Event ids from recent runs, to keep this one fresh. */
+  recentEvents?: string[];
 }
 
-export function newGame({ seed, difficulty = "normal", party, kit = "cooler", startMonth, daily = null }: NewGameOptions): GameState {
+export function newGame({ seed, difficulty = "normal", party, kit = "cooler", startMonth, daily = null, recentEvents = [] }: NewGameOptions): GameState {
   const rng = new Rng(hashString(seed));
   const cfg = DIFFICULTY[difficulty];
   const { stops, legs } = buildRoute(rng);
@@ -75,8 +78,9 @@ export function newGame({ seed, difficulty = "normal", party, kit = "cooler", st
     stopIndex: 0,
     milesIntoLeg: 0,
     totalMiles: 0,
-    pace: "steady",
-    rations: "filling",
+    travel: "steady",
+    decree: DECREES[hashString(`${seed}|decree`) % DECREES.length].id,
+    recentEvents: [...recentEvents],
     food,
     money,
     fuel: 0,
@@ -97,13 +101,15 @@ export function newGame({ seed, difficulty = "normal", party, kit = "cooler", st
     lastDay: null,
     // Start in town so the first decision is how to provision.
     phase: { kind: "town" },
-    stats: { eventsSeen: 0, checksPassed: 0, checksFailed: 0, foodShortDays: 0, dryDays: 0, maxHeat: 0, arrests: 0 }
+    stats: { eventsSeen: 0, checksPassed: 0, checksFailed: 0, foodShortDays: 0, dryDays: 0, maxHeat: 0, arrests: 0, gamesPlayed: 0, aces: 0, sos: 0 }
   };
   s.fuel = Math.min(fuel, fuelCapacity(s));
   log(s, {
     title: "The Escape Begins",
     text: `${members.map(m => `${m.name} the ${m.profession}`).join(", ")} load the van in ${stops[0].name}. Vermont is ${legs.reduce((a, l) => a + l.miles, 0).toLocaleString("en-US")} miles east.`
   });
+  const decree = decreeOf(s);
+  log(s, { title: `Decree ${decree.number}: ${decree.title}`, text: `${decree.text} ${decree.rule}` });
   return s;
 }
 
@@ -124,19 +130,16 @@ function step(s: GameState, a: Action, rng: Rng): boolean {
   const atStop = phase === "town" || phase === "landmark";
   const canManage = phase === "road" || atStop;
   switch (a.type) {
-    case "travel": return phase === "road" && travel(s, rng);
-    case "choose": return phase === "event" && choose(s, a.choice, rng);
+    case "travel": return phase === "road" && travel(s, rng, a.play);
+    case "choose": return phase === "event" && choose(s, a.choice, rng, a.play);
+    case "sos": return phase === "road" && callForHelp(s);
     case "continue":
       if (s.phase.kind !== "outcome") return false;
       s.phase = { kind: s.phase.then };
       return true;
-    case "setPace":
-      if (!canManage || s.pace === a.pace) return false;
-      s.pace = a.pace;
-      return true;
-    case "setRations":
-      if (!canManage || s.rations === a.rations) return false;
-      s.rations = a.rations;
+    case "setTravel":
+      if (!canManage || s.travel === a.mode) return false;
+      s.travel = a.mode;
       return true;
     case "useItem": return canManage && useItem(s, a.item, a.member);
     case "buy": return atStop && buy(s, a.item);
@@ -145,7 +148,7 @@ function step(s: GameState, a: Action, rng: Rng): boolean {
     case "repair": return phase === "town" && repair(s);
     case "rest": return phase === "town" && rest(s, rng);
     case "settle": return phase === "town" && settle(s);
-    case "landmark": return phase === "landmark" && landmarkAction(s, a.action, rng);
+    case "landmark": return phase === "landmark" && landmarkAction(s, a.action, rng, a.play);
     case "leaveTown":
       if (!atStop) return false;
       s.phase = { kind: "road" };

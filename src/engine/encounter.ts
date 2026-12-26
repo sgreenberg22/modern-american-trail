@@ -1,11 +1,12 @@
 // Events: choosing which fires, rendering text, resolving choices, applying effects.
-import { DIFFICULTY, RULES } from "./config";
+import { DIFFICULTY, MERCY, RULES } from "./config";
 import { endOfDay } from "./day";
 import { EVENTS } from "./data/events";
+import { applyAce, resolveCheck } from "./play";
 import type { Rng } from "./rng";
 import { ITEMS_BY_ID } from "./data/items";
 import {
-  calendar, checkOdds, choiceView, EVENTS_BY_ID, fuelCapacity, hasLivingSkill, itemCount, leader, living, skilledMember
+  calendar, checkOdds, choiceView, EVENTS_BY_ID, choiceGame, fuelCapacity, hasLivingSkill, itemCount, leader, living, skilledMember
 } from "./selectors";
 import type { AfterEvent, Delta, Effects, EventConditions, Faction, GameEvent, GameState, ItemId, Outcome, Stop } from "./types";
 import { addHeat, checkWipe, clamp, finish, log, markDeaths, round1, setFlag } from "./util";
@@ -32,6 +33,9 @@ export function conditionsMet(s: GameState, c: EventConditions | undefined): boo
   return true;
 }
 
+/** How likely a recently seen event is, compared with a fresh one. */
+export const RECENT_WEIGHT = 0.06;
+
 export function pickEvent(s: GameState, rng: Rng, where: "road" | "paradise", region: Stop["region"], preferTag?: string): GameEvent | undefined {
   const eligible = EVENTS.filter(e =>
     e.where === where &&
@@ -45,6 +49,8 @@ export function pickEvent(s: GameState, rng: Rng, where: "road" | "paradise", re
   const comms = s.upgrades.includes("comms");
   return rng.weighted(pool, e => {
     let w = e.weight ?? 1;
+    // Seen in a recent run: let something new have a turn.
+    if (s.recentEvents.includes(e.id)) w *= RECENT_WEIGHT;
     if (preferTag && e.tags.includes(preferTag)) w *= 4;
     // Weather events are much likelier on days with that weather.
     if (e.conditions?.weather) w *= 3;
@@ -72,7 +78,7 @@ export function render(s: GameState, text: string, ctx: { memberId: string; stop
     .replaceAll("{skilled}", skilledName ?? lead?.name ?? "Someone");
 }
 
-export function choose(s: GameState, index: number, rng: Rng): boolean {
+export function choose(s: GameState, index: number, rng: Rng, play?: number): boolean {
   if (s.phase.kind !== "event") return false;
   const pending = s.phase.event;
   const then = s.phase.then;
@@ -93,9 +99,13 @@ export function choose(s: GameState, index: number, rng: Rng): boolean {
   }
 
   let success: boolean | undefined;
+  let ace = false;
+  const game = choiceGame(s, index);
   let outcomes: Outcome[] = choice.outcomes ?? [];
   if (choice.check) {
-    success = rng.float() * 100 < checkOdds(s, choice.check, ev.tags);
+    const r = resolveCheck(s, rng, checkOdds(s, choice.check, ev.tags), choiceGame(s, index) ? play : undefined);
+    success = r.success;
+    ace = r.ace;
     outcomes = (success ? choice.success : choice.failure) ?? [];
     if (success) s.stats.checksPassed += 1; else s.stats.checksFailed += 1;
   }
@@ -104,6 +114,7 @@ export function choose(s: GameState, index: number, rng: Rng): boolean {
   const skilled = skilledMember(s, view.skill)?.name;
   const text = render(s, outcome.text, pending, skilled);
   const deaths = applyEffects(s, rng, outcome.effects, pending.memberId, deltas, ev.title);
+  if (ace && game) applyAce(s, game, deltas);
 
   for (const f of outcome.setFlags ?? []) setFlag(s, f);
   if (outcome.clearFlags) s.flags = s.flags.filter(f => !outcome.clearFlags!.includes(f));
@@ -115,10 +126,22 @@ export function choose(s: GameState, index: number, rng: Rng): boolean {
   log(s, { title: pending.title, text: `${choice.label}. ${text}`, deltas });
   for (const d of deaths) log(s, { title: "Loss", text: `${d} did not make it.` });
 
-  if (outcome.ending) { finish(s, outcome.ending, ev.title); return true; }
+  // Nobody loses a whole run to one bad roll: the first time, it's a final warning.
+  let extra = "";
+  if (outcome.ending && !s.flags.includes("final-warning")) {
+    setFlag(s, "final-warning");
+    addHeat(s, -45);
+    extra = " Then a supervisor discovers the detention budget was spent on flags, and they let you go with a Final Warning, laminated.";
+  } else if (outcome.ending) { finish(s, outcome.ending, ev.title); return true; }
   if (checkWipe(s)) return true;
-  s.phase = { kind: "outcome", outcome: { title: pending.title, text, deltas, success, deaths }, then };
+  s.phase = { kind: "outcome", outcome: { title: pending.title, text: text + extra, deltas, success, deaths }, then };
   return true;
+}
+
+/** Health after an event. A single hit never kills someone who was in decent shape. */
+function hit(before: number, change: number): number {
+  const after = clamp(before + change, 0, 100);
+  return after <= 0 && before > MERCY.hitFloor ? MERCY.hitLeaves : after;
 }
 
 /** Applies an outcome's effects. Negative effects scale with difficulty. Returns names of anyone who died. */
@@ -161,11 +184,11 @@ export function applyEffects(s: GameState, rng: Rng, e: Effects | undefined, mem
     }
   }
   if (e.health) {
-    for (const m of living(s)) m.health = clamp(m.health + scale(e.health), 0, 100);
+    for (const m of living(s)) m.health = hit(m.health, scale(e.health));
     deltas.push({ label: "Health (everyone)", value: scale(e.health) });
   }
   if (e.healthOne && target) {
-    target.health = clamp(target.health + scale(e.healthOne), 0, 100);
+    target.health = hit(target.health, scale(e.healthOne));
     deltas.push({ label: `${target.name}'s health`, value: scale(e.healthOne) });
   }
   if (e.morale) {

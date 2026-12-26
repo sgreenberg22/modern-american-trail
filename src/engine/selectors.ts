@@ -1,8 +1,9 @@
 // Read-only queries over GameState, shared by the reducer, the UI, the bots and the tests.
 import {
-  CHECK_BASE, CHECK_MAX, CHECK_MIN, CONDITION_CHECK_PENALTY, DIFFICULTY, HEAT, PACE,
-  RATIONS, RULES, SKILLED_BONUS, VAN, WEATHER
+  CHECK_BASE, CHECK_MAX, CHECK_MIN, CONDITION_CHECK_PENALTY, DIFFICULTY, HEAT, MERCY, PLAY, RULES, SKILLED_BONUS, TRAVEL, VAN, WEATHER
 } from "./config";
+import { DECREES, type Decree } from "./data/decrees";
+import { HAZARDS, type Hazard } from "./data/hazards";
 import { ENDINGS } from "./data/endings";
 import { EVENTS } from "./data/events";
 import {
@@ -10,7 +11,7 @@ import {
   PARADISE_STAPLES, PRICE_SPREAD, SHOP_ITEMS, type ItemDef
 } from "./data/items";
 import { Rng, hashString, stableFloat } from "./rng";
-import type { Choice, GameEvent, GameState, ItemId, Member, Season, Skill, Stop } from "./types";
+import type { Choice, GameEvent, GameId, GameState, ItemId, Member, Season, Skill, Stop } from "./types";
 
 export const EVENTS_BY_ID: ReadonlyMap<string, GameEvent> = new Map(EVENTS.map(e => [e.id, e]));
 
@@ -114,6 +115,8 @@ export function checkBreakdown(s: GameState, check: NonNullable<Choice["check"]>
   }
   const tool = bestTool(s, check.skill);
   if (tool) parts.push({ label: tool.name, value: tool.passive!.bonus });
+  const law = decreeOf(s).skill;
+  if (law && law[check.skill]) parts.push({ label: "Decree", value: law[check.skill]! });
   if (check.faction && s.rep[check.faction]) {
     parts.push({ label: `${factionLabel(check.faction)} reputation`, value: Math.round(s.rep[check.faction] / RULES.repCheckDivisor) });
   }
@@ -132,7 +135,7 @@ export const factionLabel = (f: keyof GameState["rep"]) => ({ resistance: "Resis
 
 export function expectedMilesPerDay(s: GameState): number {
   const cfg = DIFFICULTY[s.difficulty];
-  let m = cfg.milesPerDay * PACE[s.pace].miles;
+  let m = cfg.milesPerDay * TRAVEL[s.travel].miles;
   if (s.upgrades.includes("vehicle")) m += RULES.vehicleMiles;
   if (averageHealth(s) < RULES.lowHealthAvg) m *= RULES.lowHealthSpeed;
   if (s.van <= 0) m *= VAN.wreckedSpeed;
@@ -142,7 +145,7 @@ export function expectedMilesPerDay(s: GameState): number {
 export function foodPerDay(s: GameState): number {
   const cfg = DIFFICULTY[s.difficulty];
   const mult = s.upgrades.includes("pantry") ? RULES.pantryFood : 1;
-  return living(s).length * cfg.foodPerPerson * RATIONS[s.rations].food * mult;
+  return living(s).length * cfg.foodPerPerson * TRAVEL[s.travel].food * (decreeOf(s).eat ?? 1) * mult;
 }
 
 export function daysOfFood(s: GameState): number {
@@ -151,11 +154,11 @@ export function daysOfFood(s: GameState): number {
 }
 
 export function fuelPerDay(s: GameState): number {
-  return (expectedMilesPerDay(s) / VAN.mpg) * PACE[s.pace].fuel * WEATHER[s.weather].fuel;
+  return (expectedMilesPerDay(s) / VAN.mpg) * TRAVEL[s.travel].fuel * WEATHER[s.weather].fuel;
 }
 
 export function rangeMiles(s: GameState): number {
-  return Math.floor((s.fuel / (PACE[s.pace].fuel)) * VAN.mpg);
+  return Math.floor((s.fuel / (TRAVEL[s.travel].fuel)) * VAN.mpg);
 }
 
 export function fuelCapacity(s: GameState): number {
@@ -196,6 +199,7 @@ export function shopPrice(s: GameState, itemId: string): number {
   let p = item.basePrice * (PRICE_SPREAD.min + f * (PRICE_SPREAD.max - PRICE_SPREAD.min));
   if (stop.kind === "hostile") p *= LANDMARK_MARKUP;
   else p *= 1 - RULES.resistanceDiscount * Math.max(0, s.rep.resistance) / 100;
+  p *= item.fuel ? decreeOf(s).gas ?? 1 : item.food ? decreeOf(s).food ?? 1 : 1;
   return Math.max(1, Math.round(p));
 }
 
@@ -204,7 +208,7 @@ export function cantBuy(s: GameState, itemId: string): string | null {
   const item = SHOP_ITEMS.find(i => i.id === itemId);
   if (!item || !shopStock(s).includes(itemId)) return "Not sold here";
   if (s.money < shopPrice(s, itemId)) return "Not enough cash";
-  if (item.fuel && s.fuel + item.fuel > fuelCapacity(s) + 0.01) return "Tank is full";
+  if (item.fuel && fuelCapacity(s) - s.fuel < item.fuel / 2) return "Tank is full";
   const weight = (item.food ?? 0) + (item.item ? ITEMS_BY_ID.get(item.item)?.weight ?? 0 : 0);
   if (weight && cargoWeight(s) + weight > cargoCapacity(s)) return "Van is full";
   return null;
@@ -217,7 +221,7 @@ export function sellPrice(s: GameState, id: ItemId): number {
   if (!def || def.sell <= 0 || (stop.kind !== "paradise" && stop.kind !== "hostile")) return 0;
   const f = 0.85 + 0.3 * stableFloat(s.seed, "sell", stop.id, id);
   const want = def.wantedAt ? (def.wantedAt === stop.kind ? 1.5 : 0.5) : 1;
-  return Math.max(1, Math.round(def.sell * f * want));
+  return Math.max(1, Math.round(def.sell * f * want * (decreeOf(s).sell ?? 1)));
 }
 
 export function garageCost(s: GameState): number {
@@ -305,4 +309,56 @@ export function score(s: GameState): ScoreBreakdown {
   const mult = DIFFICULTY[s.difficulty].scoreMult;
   if (mult !== 1) parts.push({ label: `${DIFFICULTY[s.difficulty].label} ×${mult}`, value: Math.round(sub * (mult - 1)) });
   return { total: Math.round(sub * mult), parts };
+}
+
+// ------------------------------------------------------------------ decrees, hazards, minigames, mercy
+
+export const decreeOf = (s: GameState): Decree => DECREES.find(d => d.id === s.decree) ?? DECREES[0];
+
+/** Something in the road ahead today, or null. Stable for a given run and day, so the UI can show it before you drive. */
+export function hazardToday(s: GameState): Hazard | null {
+  if (s.phase.kind !== "road" || s.fuel <= 0 || s.heat >= HEAT.arrest || s.van <= 0) return null;
+  if (stableFloat(s.seed, "hazard", s.day) >= PLAY.hazardChance) return null;
+  const region = (nextStop(s) ?? currentStop(s)).region;
+  const pool = HAZARDS.filter(h => !h.regions || h.regions.includes(region));
+  return pool[Math.floor(stableFloat(s.seed, "hazard-kind", s.day) * pool.length)];
+}
+
+/** Whoever drives best: a mechanic, a smuggler type, or nobody in particular. */
+export function hazardOdds(s: GameState): number {
+  return Math.max(...(["mechanical", "stealth", "survival"] as const).map(skill => checkOdds(s, { skill, difficulty: "medium" })));
+}
+
+/** Which minigame a skill check can be played as, or null for a plain roll. */
+export function gameFor(skill: Skill | undefined, tags: string[]): GameId | null {
+  switch (skill) {
+    case "stealth": return "stash";
+    case "mechanical": case "hacking": return "patch";
+    case "survival": return tags.includes("weather") ? null : "scavenge";
+    case "persuasion": case "negotiation": case "intimidation": return "talk";
+    default: return null;
+  }
+}
+
+/** The minigame on offer for a choice right now. Not every check offers one, so they stay a treat. */
+export function choiceGame(s: GameState, index: number): GameId | null {
+  if (s.phase.kind !== "event") return null;
+  const ev = EVENTS_BY_ID.get(s.phase.event.eventId);
+  const check = ev?.choices[index]?.check;
+  if (!ev || !check) return null;
+  const game = gameFor(check.skill, ev.tags);
+  return game && stableFloat(s.seed, "play", s.day, ev.id, index) < PLAY.offerChance ? game : null;
+}
+
+export interface Shortage { food: boolean; gas: boolean; foodDays: number; range: number; canCall: boolean }
+
+/** Running out of food or gas before the next chance to restock. */
+export function shortage(s: GameState): Shortage | null {
+  const foodDays = daysOfFood(s);
+  const daysToFood = Math.ceil(milesToNextGas(s) / Math.max(1, expectedMilesPerDay(s)));
+  const range = rangeMiles(s);
+  const food = foodDays <= MERCY.sosFoodDays && foodDays < daysToFood;
+  const gas = range < milesToNextGas(s);
+  if (!food && !gas) return null;
+  return { food, gas, foodDays, range, canCall: s.phase.kind === "road" && !s.flags.includes("sos-used") };
 }

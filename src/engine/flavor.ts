@@ -6,7 +6,7 @@ import { stableFloat, type Rng } from "./rng";
 import { daysOfFood, living, totalRouteMiles } from "./selectors";
 import type { GameState, Member, Stop } from "./types";
 
-/** Chance of a line of banter on a day with no event. */
+/** Chance of a line of banter on a driving day. */
 export const BANTER_CHANCE = 0.65;
 
 function fits(s: GameState, speaker: Member, w: BanterWhen | undefined): boolean {

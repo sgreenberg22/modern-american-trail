@@ -1,4 +1,5 @@
 // Small helpers shared by the reducer modules.
+import { MERCY } from "./config";
 import { ENDINGS } from "./data/endings";
 import { currentStop, living } from "./selectors";
 import type { EndingId, GameState, JournalEntry } from "./types";
@@ -44,6 +45,13 @@ export function addHeat(s: GameState, amount: number) {
 export function markDeaths(s: GameState, cause: (memberId: string) => string): string[] {
   const out: string[] = [];
   for (const m of s.party) {
+    // Second wind: the first time someone would die, they hang on. The UI warns; what happens next is up to you.
+    if (m.alive && m.health <= 0 && !s.flags.includes(`second-wind-${m.id}`)) {
+      m.health = MERCY.secondWind[s.difficulty];
+      setFlag(s, `second-wind-${m.id}`);
+      log(s, { title: "Close Call", text: `${m.name} nearly doesn't make it, then sits up and asks who finished the trail mix. There won't be a second one of these.` });
+      continue;
+    }
     if (m.alive && m.health <= 0) {
       m.alive = false;
       m.causeOfDeath = cause(m.id);

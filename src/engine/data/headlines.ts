@@ -1,5 +1,4 @@
-// Authored news-ticker headlines. Always available; optional AI headlines add
-// variety on top. The regime's state media, the paradises' community radio,
+// News-ticker headlines, all hand-written. The regime's state media, the paradises' community radio,
 // and the occasional local paper. Keyed by region, plus general lines.
 import type { Region } from "../types";
 

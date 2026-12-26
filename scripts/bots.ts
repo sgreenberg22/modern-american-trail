@@ -2,8 +2,8 @@
 // public state, choice labels, costs and displayed odds; they never peek at RNG.
 import {
   applyAction, cantBuy, checkOdds, itemCount, currentChoices, currentStop, DIFFICULTY, EVENTS_BY_ID, expectedMilesPerDay,
-  foodPerDay, garageCost, LANDMARKS, living, milesToNextGas, milesToNextTown, PACE, RATIONS, RULES,
-  shopPrice, UPGRADES, VAN, type Action, type Effects, type GameState, type Outcome, type Rations
+  foodPerDay, garageCost, LANDMARKS, living, milesToNextGas, milesToNextTown, RULES, shortage, TRAVEL,
+  shopPrice, UPGRADES, VAN, type Action, type Effects, type GameState, type Outcome
 } from "../src/engine";
 import { Rng } from "../src/engine/rng";
 
@@ -11,15 +11,9 @@ export type BotName = "smart" | "casual" | "random";
 export type Bot = (s: GameState, rng: Rng) => Action;
 
 const daysToTown = (s: GameState) => milesToNextTown(s) / Math.max(1, expectedMilesPerDay(s));
-const gasToReach = (s: GameState, miles: number) => (miles / VAN.mpg) * PACE[s.pace].fuel * 1.15;
+const gasToReach = (s: GameState, miles: number) => (miles / VAN.mpg) * TRAVEL[s.travel].fuel * 1.15;
 
-function rationsThatLast(s: GameState, days: number): Rations {
-  const base = living(s).length * DIFFICULTY[s.difficulty].foodPerPerson * (s.upgrades.includes("pantry") ? RULES.pantryFood : 1);
-  for (const r of ["filling", "meager", "bare"] as Rations[]) if (s.food >= base * RATIONS[r].food * days) return r;
-  return "bare";
-}
-
-/** Item use and pace/ration management that happens between drives. */
+/** Item use and travel-setting management that happens between drives. */
 function manage(s: GameState): Action | null {
   const alive = living(s);
   const hurt = [...alive].sort((a, b) => a.health - b.health)[0];
@@ -30,13 +24,13 @@ function manage(s: GameState): Action | null {
   if (itemCount(s, "parts") > 0 && s.van < 45) return { type: "useItem", item: "parts" };
   if (itemCount(s, "books") > 0 && alive.reduce((a, m) => a + m.morale, 0) / alive.length < 35) return { type: "useItem", item: "books" };
 
-  const rations = rationsThatLast(s, daysToTown(s) * 1.1);
-  if (rations !== s.rations) return { type: "setRations", rations };
-  const healthy = alive.every(m => m.health > 65 && !m.conditions.includes("exhausted"));
-  // Judge against hurried fuel use whatever the current pace, or the decision flip-flops.
-  const hurriedGas = (milesToNextGas(s) / VAN.mpg) * PACE.hurried.fuel * 1.15;
-  const pace = healthy && s.van > 50 && s.fuel > hurriedGas * 1.3 ? "hurried" : "steady";
-  if (pace !== s.pace) return { type: "setPace", pace };
+  // Slow down when people or the van are struggling; hurry when everyone's fine and there's gas to burn.
+  const tight = shortage(s);
+  if (tight?.canCall) return { type: "sos" };
+  const healthy = alive.every(m => m.health > 70 && !m.conditions.includes("exhausted"));
+  const fastGas = (milesToNextGas(s) / VAN.mpg) * TRAVEL.floor.fuel * 1.4;
+  const mode = hurt.health < 50 && !shortage({ ...s, travel: "scenic" }) ? "scenic" : healthy && s.van > 55 && s.fuel > fastGas ? "floor" : "steady";
+  if (mode !== s.travel) return { type: "setTravel", mode };
   return null;
 }
 
@@ -154,7 +148,7 @@ export const randomBot: Bot = (s, rng) => {
     return { type: "choose", choice: rng.pick(views).index };
   }
   if (s.phase.kind === "town" || s.phase.kind === "landmark") {
-    if (s.day === 1 && s.pace === "steady" && rng.chance(0.5)) return { type: "setPace", pace: rng.pick(["hurried", "grueling"] as const) };
+    if (s.day === 1 && s.travel === "steady" && rng.chance(0.5)) return { type: "setTravel", mode: "floor" };
     if (rng.chance(0.6)) { const a = tryBuy(s, rng.pick(["rations", "gas"])); if (a) return a; }
   }
   return { type: "leaveTown" };
@@ -162,8 +156,8 @@ export const randomBot: Bot = (s, rng) => {
 
 /**
  * A first-time player: usually picks the sensible option, keeps food and gas
- * stocked, uses a medkit when someone's in trouble, but never tweaks pace or
- * rations, never repairs until the van is nearly dead, and skips landmark actions.
+ * stocked, uses a medkit when someone's in trouble, but never changes the
+ * travel setting, never repairs until the van is nearly dead, and skips landmark actions.
  */
 export const casualBot: Bot = (s, rng) => {
   if (s.phase.kind === "outcome") return { type: "continue" };
@@ -171,7 +165,8 @@ export const casualBot: Bot = (s, rng) => {
   const hurt = [...living(s)].sort((a, b) => a.health - b.health)[0];
   if (itemCount(s, "medkit") > 0 && hurt.health < 30) return { type: "useItem", item: "medkit", member: hurt.id };
   if (itemCount(s, "parts") > 0 && s.van < 25) return { type: "useItem", item: "parts" };
-  if (s.phase.kind === "road") return { type: "travel" };
+  // The game shows a big button when supplies won't last. Most first-timers press it.
+  if (s.phase.kind === "road") return shortage(s)?.canCall && rng.chance(0.8) ? { type: "sos" } : { type: "travel" };
   const need = needs(s);
   if (s.fuel < need.gas * 0.9) { const a = tryBuy(s, "gas"); if (a) return a; }
   if (s.phase.kind === "town" && s.food < need.food * 0.9) { const a = tryBuy(s, "rations"); if (a) return a; }
@@ -183,7 +178,7 @@ export const BOTS: Record<BotName, Bot> = { smart: smartBot, casual: casualBot, 
 
 export interface RunResult {
   win: boolean; ending: string; days: number; cause?: string; survivors: number; eventsSeen: number;
-  uniqueEvents: number; starvingDays: number; dryDays: number; arrests: number;
+  uniqueEvents: number; stops: number; games: number; starvingDays: number; dryDays: number; arrests: number;
 }
 
 export function playRun(start: GameState, bot: Bot, botSeed: number, maxActions = 8000): RunResult {
@@ -205,6 +200,8 @@ export function playRun(start: GameState, bot: Bot, botSeed: number, maxActions 
     survivors: living(s).length,
     eventsSeen: s.stats.eventsSeen,
     uniqueEvents: s.seenEvents.length,
+    stops: s.stops.slice(0, s.stopIndex + 1).filter(x => x.kind !== "waypoint").length,
+    games: s.stats.gamesPlayed,
     starvingDays: s.stats.foodShortDays,
     dryDays: s.stats.dryDays,
     arrests: s.stats.arrests

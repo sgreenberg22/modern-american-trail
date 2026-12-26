@@ -7,8 +7,9 @@ export type Skill =
   | "medical" | "negotiation" | "intimidation" | "stealth";
 export type Region = "northwest" | "mountain" | "plains" | "midwest" | "south" | "east";
 export type StopKind = "paradise" | "hostile" | "waypoint" | "goal";
-export type Pace = "steady" | "hurried" | "grueling";
-export type Rations = "filling" | "meager" | "bare";
+export type TravelMode = "scenic" | "steady" | "floor";
+/** The five minigames. */
+export type GameId = "dodge" | "stash" | "scavenge" | "talk" | "patch";
 export type Weather = "clear" | "rain" | "storm" | "heat" | "snow" | "fog";
 export type Season = "spring" | "summer" | "fall" | "winter";
 export type Condition = "injured" | "sick" | "exhausted";
@@ -211,6 +212,8 @@ export interface DaySummary {
   banter: { name: string; text: string } | null;
   /** A short scene for a stop seen for the first time today. */
   vignette: { title: string; text: string } | null;
+  /** How the day's road hazard went, if there was one. */
+  hazard: { text: string; success: boolean; ace: boolean } | null;
 }
 
 export interface GameState {
@@ -230,8 +233,11 @@ export interface GameState {
   stopIndex: number;
   milesIntoLeg: number;
   totalMiles: number;
-  pace: Pace;
-  rations: Rations;
+  travel: TravelMode;
+  /** This run's regime decree; see data/decrees.ts. */
+  decree: string;
+  /** Events seen in recent runs; they come up much less often in this one. */
+  recentEvents: string[];
   food: number;
   money: number;
   fuel: number;
@@ -257,18 +263,19 @@ export interface GameState {
   phase: Phase;
   stats: {
     eventsSeen: number; checksPassed: number; checksFailed: number; foodShortDays: number;
-    dryDays: number; maxHeat: number; arrests: number;
+    dryDays: number; maxHeat: number; arrests: number; gamesPlayed: number; aces: number; sos: number;
   };
 }
 
 // ---------------------------------------------------------------- actions
 
 export type Action =
-  | { type: "travel" }
-  | { type: "choose"; choice: number }
+  /** `play` is a minigame score (0-1). Leave it out to roll the normal check. */
+  | { type: "travel"; play?: number }
+  | { type: "choose"; choice: number; play?: number }
+  | { type: "sos" }
   | { type: "continue" }
-  | { type: "setPace"; pace: Pace }
-  | { type: "setRations"; rations: Rations }
+  | { type: "setTravel"; mode: TravelMode }
   | { type: "useItem"; item: ItemId; member?: string }
   | { type: "buy"; item: string }
   | { type: "sell"; item: ItemId }
@@ -276,7 +283,7 @@ export type Action =
   | { type: "repair" }
   | { type: "rest" }
   | { type: "settle" }
-  | { type: "landmark"; action: LandmarkActionId }
+  | { type: "landmark"; action: LandmarkActionId; play?: number }
   | { type: "leaveTown" };
 
 export type LandmarkActionId = "talk" | "scavenge" | "layLow" | "motel" | "work";

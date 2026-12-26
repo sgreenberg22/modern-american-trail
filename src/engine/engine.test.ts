@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   applyAction, cantBuy, checkBreakdown, checkOdds, currentChoices, dailyOptions, deserialize, emptyMeta, EVENTS_BY_ID,
   ITEMS, living, milesToNext, newGame, parseMeta, recordRun, score, sellPrice, serialize, shareText, shopPrice, shopStock,
-  STATE_VERSION, type GameState
+  STATE_VERSION, choiceGame, DECREES, hazardToday, shortage, type GameState
 } from ".";
 import { HEAT, VAN } from "./config";
 import { validateContent, validateFlavor } from "./content";
@@ -34,6 +34,9 @@ function deepFreeze<T>(o: T): T {
 function onRoad(seed = "road", patch: Partial<GameState> = {}): GameState {
   return { ...applyAction(newGame({ seed }), { type: "leaveTown" }), food: 200, fuel: 25, heat: 0, ...patch };
 }
+
+/** Flags for a party that has used up every second chance. */
+const noMercy = (s: GameState) => s.party.map(m => `second-wind-${m.id}`);
 
 /** Index of the first stop of a kind after the start. */
 const firstOf = (s: GameState, kind: string) => s.stops.findIndex((st, k) => k > 0 && st.kind === kind);
@@ -83,7 +86,8 @@ describe("determinism and purity", () => {
     expect(applyAction(s, { type: "continue" })).toBe(s);
     expect(applyAction(s, { type: "landmark", action: "talk" })).toBe(s);
     expect(applyAction(s, { type: "useItem", item: "medkit", member: "nobody" })).toBe(s);
-    expect(applyAction(s, { type: "setPace", pace: s.pace })).toBe(s);
+    expect(applyAction(s, { type: "setTravel", mode: s.travel })).toBe(s);
+    expect(applyAction(s, { type: "sos" })).toBe(s);
   });
 });
 
@@ -93,8 +97,9 @@ describe("travel", () => {
     const i = base.stops.findIndex((st, k) => k > 0 && st.kind === "waypoint" && base.stops[k + 1]?.kind === "waypoint");
     const s = { ...base, stopIndex: i - 1, milesIntoLeg: base.legs[i - 1].miles - 5, totalMiles: 0 };
     const after = applyAction(s, { type: "travel" });
-    expect(after.stopIndex).toBe(i);
-    expect(after.milesIntoLeg).toBe(after.lastDay!.miles - 5);
+    const crossed = base.legs.slice(i, after.stopIndex).reduce((a, l) => a + l.miles, 0);
+    expect(after.stopIndex).toBeGreaterThanOrEqual(i);
+    expect(after.milesIntoLeg + crossed).toBe(after.lastDay!.miles - 5);
     expect(after.totalMiles).toBe(after.lastDay!.miles);
   });
 
@@ -114,19 +119,20 @@ describe("travel", () => {
     expect(after.phase.kind).toBe("landmark");
   });
 
-  it("a faster pace covers more ground and burns more gas", () => {
+  it("flooring it covers more ground and burns more gas", () => {
     const base = onRoad("pace", { milesIntoLeg: 0 });
     const steady = applyAction(base, { type: "travel" });
-    const hurried = applyAction({ ...base, pace: "hurried" }, { type: "travel" });
+    const hurried = applyAction({ ...base, travel: "floor" }, { type: "travel" });
     expect(hurried.lastDay!.miles).toBeGreaterThan(steady.lastDay!.miles);
     expect(hurried.lastDay!.fuelUsed).toBeGreaterThan(steady.lastDay!.fuelUsed);
   });
 
-  it("smaller rations eat less food", () => {
-    const base = onRoad("rations");
+  it("scenic driving eats less and covers less", () => {
+    const base = onRoad("rations", { milesIntoLeg: 0 });
     const filling = applyAction(base, { type: "travel" });
-    const bare = applyAction({ ...base, rations: "bare" }, { type: "travel" });
-    expect(Math.abs(bare.lastDay!.foodEaten - filling.lastDay!.foodEaten / 2)).toBeLessThanOrEqual(0.1);
+    const bare = applyAction({ ...base, travel: "scenic" }, { type: "travel" });
+    expect(bare.lastDay!.foodEaten).toBeLessThan(filling.lastDay!.foodEaten);
+    expect(bare.lastDay!.miles).toBeLessThan(filling.lastDay!.miles);
   });
 
   it("an empty tank means walking pace, and the fumes event offers a way out", () => {
@@ -257,7 +263,7 @@ describe("heat and jail", () => {
   });
 
   it("a failed escape is the only way content ends the run, and it's the detained ending", () => {
-    const s = forceEvent(onRoad("escape"), "arrest");
+    const s = forceEvent(onRoad("escape", { flags: ["final-warning"] }), "arrest");
     const escape = currentChoices(s).find(v => v.label === "Escape")!;
     const endings = new Set<string>();
     for (let seed = 0; seed < 300; seed++) {
@@ -266,6 +272,125 @@ describe("heat and jail", () => {
       if (after.flags.includes("jailbreak")) endings.add("escaped");
     }
     expect(endings).toEqual(new Set(["detained", "escaped"]));
+  });
+});
+
+describe("mercy", () => {
+  it("the first failed escape is a warning, not the end of the run", () => {
+    const s = forceEvent(onRoad("warned"), "arrest");
+    const escape = currentChoices(s).find(v => v.label === "Escape")!;
+    let warned = 0;
+    for (let seed = 0; seed < 300; seed++) {
+      const after = applyAction({ ...s, rng: seed }, { type: "choose", choice: escape.index });
+      expect(after.phase.kind).toBe("outcome");
+      if (after.flags.includes("final-warning")) warned++;
+    }
+    expect(warned).toBeGreaterThan(0);
+  });
+
+  it("nobody in decent shape dies from one event", () => {
+    const base = onRoad("one-hit", { money: 1000, flags: ["envelope"] });
+    const s = { ...base, party: base.party.map(m => ({ ...m, health: 60 })) };
+    for (const ev of EVENTS) ev.choices.forEach((c, i) => {
+      if (c.requires?.item || c.cost?.items) return;
+      const party = s.party.map(m => ({ ...m, skill: c.requires?.skill ?? m.skill }));
+      for (let seed = 0; seed < 5; seed++) {
+        const after = applyAction({ ...forceEvent({ ...s, party }, ev.id), rng: seed }, { type: "choose", choice: i });
+        expect(living(after).length, ev.id).toBe(3);
+      }
+    });
+  });
+
+  it("someone who would die hangs on once", () => {
+    const base = onRoad("second-wind", { food: 0 });
+    const s = { ...base, party: base.party.map(m => ({ ...m, health: 1 })) };
+    const after = applyAction(s, { type: "travel" });
+    expect(living(after).length).toBe(3);
+    expect(after.flags).toEqual(expect.arrayContaining(noMercy(base)));
+  });
+
+  it("the hotline answers once between paradises, and only when supplies are short", () => {
+    const fine = onRoad("sos", { milesIntoLeg: 0 });
+    expect(shortage(fine)).toBeNull();
+    expect(applyAction(fine, { type: "sos" })).toBe(fine);
+    const dry = { ...fine, fuel: 1 };
+    expect(shortage(dry)?.canCall).toBe(true);
+    const helped = applyAction(applyAction(dry, { type: "sos" }), { type: "continue" });
+    expect(helped.fuel).toBeGreaterThan(dry.fuel);
+    const again = { ...helped, fuel: 0 };
+    expect(shortage(again)?.canCall).toBe(false);
+    expect(applyAction(again, { type: "sos" })).toBe(again);
+  });
+});
+
+describe("minigames", () => {
+  it("playing badly is never worse than skipping, for any roll", () => {
+    const base = onRoad("play", { money: 500, items: { parts: 1 } });
+    let offered = 0;
+    for (const ev of EVENTS.filter(e => e.choices.some(c => c.check))) {
+      const s = forceEvent(base, ev.id);
+      ev.choices.forEach((c, i) => {
+        if (!c.check || !choiceGame(s, i)) return;
+        const view = currentChoices(s)[i];
+        if (!view.visible || !view.enabled) return;
+        offered++;
+        for (let seed = 0; seed < 8; seed++) {
+          const skip = applyAction({ ...s, rng: seed }, { type: "choose", choice: i });
+          const bad = applyAction({ ...s, rng: seed }, { type: "choose", choice: i, play: 0 });
+          const good = applyAction({ ...s, rng: seed }, { type: "choose", choice: i, play: 1 });
+          expect({ ...bad, stats: skip.stats }).toEqual(skip);
+          expect(good.stats.checksPassed).toBe(1);
+          expect(good.stats.aces).toBe(1);
+        }
+      });
+    }
+    expect(offered).toBeGreaterThan(40);
+  });
+
+  it("a road hazard can be dodged by hand, and a flawless run gains miles", () => {
+    for (let i = 0; i < 60; i++) {
+      const s = onRoad(`hazard-${i}`, { milesIntoLeg: 0 });
+      if (!hazardToday(s)) continue;
+      const skip = applyAction(s, { type: "travel" });
+      const bad = applyAction(s, { type: "travel", play: 0 });
+      const ace = applyAction(s, { type: "travel", play: 1 });
+      expect(bad.van).toBe(skip.van);
+      expect(ace.lastDay!.hazard).toMatchObject({ success: true, ace: true });
+      expect(ace.van).toBeGreaterThanOrEqual(skip.van);
+      return;
+    }
+    throw new Error("no hazard found in 60 seeds");
+  });
+
+  it("ignores a score when no minigame was offered", () => {
+    const s = forceEvent(onRoad("no-game"), "food-poisoning");
+    const med = { ...s, party: s.party.map(m => ({ ...m, skill: "medical" as const })) };
+    expect(choiceGame(med, 0)).toBeNull();
+    expect(applyAction(med, { type: "choose", choice: 0, play: 1 })).toEqual(applyAction(med, { type: "choose", choice: 0 }));
+  });
+});
+
+describe("staying fresh", () => {
+  it("runs get different decrees, and each one does what it says", () => {
+    const ids = new Set(Array.from({ length: 200 }, (_, i) => newGame({ seed: `d${i}` }).decree));
+    expect(ids.size).toBe(DECREES.length);
+    const s = { ...newGame({ seed: "law" }), decree: "none" };
+    expect(shopPrice({ ...s, decree: "gas" }, "gas")).toBeLessThan(shopPrice(s, "gas"));
+    expect(shopPrice({ ...s, decree: "groceries" }, "rations")).toBeLessThan(shopPrice(s, "rations"));
+  });
+
+  it("events from recent runs rarely come back", () => {
+    let recent: string[] = [];
+    let repeats = 0, total = 0;
+    for (let run = 0; run < 6; run++) {
+      let s = newGame({ seed: `fresh-${run}`, difficulty: "easy", recentEvents: recent });
+      const rng = new Rng(run + 1);
+      for (let i = 0; i < 8000 && s.phase.kind !== "over"; i++) s = applyAction(s, BOTS.smart(s, rng));
+      repeats += s.seenEvents.filter(e => recent.includes(e)).length;
+      total += s.seenEvents.length;
+      recent = [...recent, ...s.seenEvents];
+    }
+    expect(repeats / total).toBeLessThan(0.2);
   });
 });
 
@@ -381,7 +506,7 @@ describe("endings and score", () => {
   });
 
   it("starving everyone ends in the starved ending", () => {
-    const s = onRoad("wipe", { food: 0, party: onRoad("wipe").party.map(m => ({ ...m, health: 1 })) });
+    const s = onRoad("wipe", { food: 0, flags: noMercy(onRoad("wipe")), party: onRoad("wipe").party.map(m => ({ ...m, health: 1 })) });
     const p = applyAction(s, { type: "travel" }).phase;
     expect(p.kind === "over" && p.ending).toBe("starved");
   });
@@ -398,7 +523,7 @@ describe("endings and score", () => {
   it("wins outscore losses, and harder difficulties score more", () => {
     const win = applyAction(atGoal("score", 3), { type: "travel" });
     const hardWin = applyAction({ ...atGoal("score", 3), difficulty: "hard" as const }, { type: "travel" });
-    const loss = applyAction(onRoad("score-loss", { food: 0, party: onRoad("x").party.map(m => ({ ...m, health: 1 })) }), { type: "travel" });
+    const loss = applyAction(onRoad("score-loss", { food: 0, flags: noMercy(onRoad("score-loss")), party: onRoad("score-loss").party.map(m => ({ ...m, health: 1 })) }), { type: "travel" });
     expect(score(win).total).toBeGreaterThan(score(loss).total);
     expect(score(hardWin).total).toBeGreaterThan(score(win).total);
   });
@@ -422,12 +547,13 @@ describe("town", () => {
   });
 
   it("won't overfill the tank", () => {
-    const s = { ...newGame({ seed: "tank" }), fuel: 24, money: 1000 };
+    const s = { ...newGame({ seed: "tank" }), fuel: VAN.tank - 1, money: 1000 };
     expect(cantBuy(s, "gas")).toBe("Tank is full");
   });
 
   it("upgrades work as described", () => {
     const base = onRoad("upgrades", { milesIntoLeg: 0 });
+    base.stopIndex = base.stops.findIndex(st => st.id === "helena"); // a long leg, so nothing caps the day
     expect(applyAction({ ...base, upgrades: ["pantry"] }, { type: "travel" }).lastDay!.foodEaten).toBeLessThan(applyAction(base, { type: "travel" }).lastDay!.foodEaten);
     expect(applyAction({ ...base, upgrades: ["vehicle"] }, { type: "travel" }).lastDay!.miles).toBeGreaterThan(applyAction(base, { type: "travel" }).lastDay!.miles);
   });
@@ -459,8 +585,8 @@ describe("saves", () => {
 
   it("migrates a Phase 1 (v3) save", () => {
     const v4 = newGame({ seed: "migrate" });
-    const { daily, startMonth, weather, pace, rations, fuel, van, items, heat, rep, landmarkUsed, ...rest } = v4;
-    void daily; void startMonth; void weather; void pace; void rations; void fuel; void van; void items; void heat; void rep; void landmarkUsed;
+    const { daily, startMonth, weather, travel, decree, recentEvents, fuel, van, items, heat, rep, landmarkUsed, ...rest } = v4;
+    void daily; void startMonth; void weather; void travel; void decree; void recentEvents; void fuel; void van; void items; void heat; void rep; void landmarkUsed;
     const v3 = { ...rest, version: 3, party: v4.party.map(({ conditions, ...m }) => { void conditions; return m; }), stats: { eventsSeen: 0, checksPassed: 0, checksFailed: 0, foodShortDays: 0 } };
     const r = deserialize(JSON.stringify({ format: "modern-american-trail", version: 3, state: v3 }));
     expect(r.ok).toBe(true);
@@ -482,6 +608,16 @@ describe("saves", () => {
       expect(r.state.items).toEqual({ medkit: 1 });
       expect(r.state.seenBanter).toEqual([]);
     }
+  });
+
+  it("migrates a v5 save: pace and rations become one travel setting", () => {
+    const v6 = newGame({ seed: "migrate-v5" });
+    const { travel, decree, recentEvents, ...rest } = v6;
+    void travel; void decree; void recentEvents;
+    const { gamesPlayed, aces, sos, ...stats } = v6.stats;
+    void gamesPlayed; void aces; void sos;
+    const r = deserialize(JSON.stringify({ format: "modern-american-trail", version: 5, state: { ...rest, version: 5, stats, pace: "grueling", rations: "bare" } }));
+    expect(r.ok && r.state.travel).toBe("floor");
   });
 
   it("rejects the pre-rebuild save format with a clear message", () => {
@@ -561,7 +697,7 @@ describe("content", () => {
     expect(validateFlavor().errors).toEqual([]);
   });
 
-  it("quiet days get banter from living members, and checkpoints get a scene once", () => {
+  it("driving days get banter from living members, and checkpoints get a scene once", () => {
     const states = playThrough("banter-run");
     const days = states.map(s => s.lastDay).filter((d, k, a) => d && a.indexOf(d) === k);
     expect(days.some(d => d!.banter)).toBe(true);

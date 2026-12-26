@@ -22,10 +22,17 @@ export interface MetaState {
   endingsSeen: EndingId[];
   /** First completed attempt per Daily Run date. */
   daily: Record<string, DailyResult>;
+  /** Events from the last several runs, oldest first, so new runs favor fresh ones. */
+  recentEvents: string[];
+  /** Paradises you have a postcard from, across all runs. */
+  postcards: string[];
 }
 
+/** How many events to remember: about seven runs' worth, and well under the pool. */
+export const RECENT_EVENTS_KEPT = 150;
+
 export function emptyMeta(): MetaState {
-  return { version: META_VERSION, unlocks: [], runs: 0, wins: 0, lifetimeMiles: 0, bestScore: { easy: 0, normal: 0, hard: 0 }, endingsSeen: [], daily: {} };
+  return { version: META_VERSION, unlocks: [], runs: 0, wins: 0, lifetimeMiles: 0, bestScore: { easy: 0, normal: 0, hard: 0 }, endingsSeen: [], daily: {}, recentEvents: [], postcards: [] };
 }
 
 const MetaSchema = z.object({
@@ -39,7 +46,9 @@ const MetaSchema = z.object({
   daily: z.record(z.string(), z.object({
     score: z.number(), ending: z.enum(Object.keys(ENDINGS) as [EndingId, ...EndingId[]]),
     day: z.number(), survivors: z.number(), share: z.string()
-  }))
+  })),
+  recentEvents: z.optional(z.array(z.string())),
+  postcards: z.optional(z.array(z.string()))
 });
 
 /** Parses stored meta; anything invalid falls back to a fresh record rather than breaking the game. */
@@ -47,7 +56,7 @@ export function parseMeta(text: string | null): MetaState {
   if (!text) return emptyMeta();
   try {
     const r = MetaSchema.safeParse(JSON.parse(text));
-    return r.success ? (r.data as MetaState) : emptyMeta();
+    return r.success ? { ...emptyMeta(), ...(r.data as MetaState) } : emptyMeta();
   } catch {
     return emptyMeta();
   }
@@ -88,7 +97,8 @@ export function recordRun(meta: MetaState, final: GameState): { meta: MetaState;
     bestScore: { ...meta.bestScore, [final.difficulty]: Math.max(meta.bestScore[final.difficulty], total) },
     endingsSeen: meta.endingsSeen.includes(ending.id) ? meta.endingsSeen : [...meta.endingsSeen, ending.id],
     unlocks: [...meta.unlocks],
-    daily: { ...meta.daily }
+    daily: { ...meta.daily },
+    recentEvents: [...meta.recentEvents.filter(id => !final.seenEvents.includes(id)), ...final.seenEvents].slice(-RECENT_EVENTS_KEPT)
   };
   if (final.daily && !next.daily[final.daily]) {
     next.daily[final.daily] = { score: total, ending: ending.id, day: final.day, survivors: living(final).length, share: shareText(final) };
@@ -110,7 +120,8 @@ export function dailyOptions(date: string): Required<Omit<NewGameOptions, "daily
     party: rng.shuffle(starters).slice(0, PARTY_SIZE).map(c => c.id),
     kit: "cooler",
     startMonth: rng.int(4, 10),
-    daily: date
+    daily: date,
+    recentEvents: []
   };
 }
 

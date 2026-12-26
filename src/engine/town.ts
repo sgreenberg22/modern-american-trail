@@ -1,13 +1,14 @@
 // Stops: shopping, upgrades, repairs, resting, settling down, landmark actions, and using items.
-import { HEAT, RULES } from "./config";
+import { HEAT, MERCY, RULES } from "./config";
 import { endOfDay } from "./day";
 import { LANDMARKS } from "./data/landmarks";
 import { ITEMS_BY_ID, SHOP_ITEMS, UPGRADES } from "./data/items";
 import { render } from "./encounter";
+import { applyAce, resolveCheck } from "./play";
 import type { Rng } from "./rng";
-import { cantBuy, checkOdds, currentStop, fuelCapacity, garageCost, itemCount, living, sellPrice, shopPrice, skilledMember } from "./selectors";
+import { cantBuy, checkOdds, currentStop, fuelCapacity, garageCost, itemCount, living, sellPrice, shopPrice, shortage, skilledMember } from "./selectors";
 import type { Delta, GameState, ItemId, LandmarkActionId } from "./types";
-import { addHeat, checkWipe, clamp, finish, log, round1 } from "./util";
+import { addHeat, checkWipe, clamp, finish, log, round1, setFlag } from "./util";
 
 export function buy(s: GameState, itemId: string): boolean {
   if (cantBuy(s, itemId)) return false;
@@ -15,7 +16,7 @@ export function buy(s: GameState, itemId: string): boolean {
   const price = shopPrice(s, itemId);
   s.money -= price;
   if (item.food) s.food = round1(s.food + item.food);
-  if (item.fuel) s.fuel = round1(s.fuel + item.fuel);
+  if (item.fuel) s.fuel = round1(Math.min(fuelCapacity(s), s.fuel + item.fuel));
   if (item.item) s.items[item.item] = itemCount(s, item.item) + 1;
   log(s, { title: "Market", text: `Bought ${item.name} for $${price}.` });
   return true;
@@ -47,6 +48,29 @@ export function rest(s: GameState, rng: Rng): boolean {
   addHeat(s, -HEAT.restCooldown);
   log(s, { title: "Rest", text: r.starving ? "A day of rest on empty stomachs." : `A day off at a safe house ($${RULES.restCost}). Everyone sleeps in a real bed, and the heat dies down.` });
   checkWipe(s);
+  return true;
+}
+
+/** The Resistance hotline: food and gas when you're about to run out. Once between paradises. */
+export function callForHelp(s: GameState): boolean {
+  const need = shortage(s);
+  if (!need?.canCall) return false;
+  const deltas: Delta[] = [];
+  if (need.food) { s.food = round1(s.food + MERCY.sosFood); deltas.push({ label: "Food", value: MERCY.sosFood }); }
+  if (need.gas) {
+    const before = s.fuel;
+    s.fuel = round1(clamp(s.fuel + MERCY.sosFuel, 0, fuelCapacity(s)));
+    deltas.push({ label: "Gas", value: round1(s.fuel - before), unit: "gal" });
+  }
+  const heat = s.heat;
+  addHeat(s, MERCY.sosHeat);
+  if (s.heat !== heat) deltas.push({ label: "Heat", value: s.heat - heat });
+  setFlag(s, "sos-used");
+  s.stats.sos += 1;
+  const what = need.food && need.gas ? "two jerry cans and a crate of soup" : need.food ? "a crate of soup and a sourdough with a name" : "two jerry cans labeled KOMBUCHA";
+  const text = `The Resistance hotline asks you to hold, then asks how you heard about them. Forty minutes later a Subaru arrives with ${what}. The driver never says a word, but the bumper stickers say plenty. They can only do this once before the next safe city.`;
+  log(s, { title: "The Hotline", text, deltas });
+  s.phase = { kind: "outcome", outcome: { title: "The Hotline", text, deltas, deaths: [] }, then: "road" };
   return true;
 }
 
@@ -98,7 +122,7 @@ export function sell(s: GameState, item: ItemId): boolean {
 
 // ------------------------------------------------------------------ landmarks
 
-export function landmarkAction(s: GameState, action: LandmarkActionId, rng: Rng): boolean {
+export function landmarkAction(s: GameState, action: LandmarkActionId, rng: Rng, play?: number): boolean {
   const stop = currentStop(s);
   const lm = LANDMARKS[stop.id];
   if (!lm || s.landmarkUsed.includes(action) || s.landmarkUsed.length >= RULES.landmarkActions) return false;
@@ -117,7 +141,9 @@ export function landmarkAction(s: GameState, action: LandmarkActionId, rng: Rng)
       // Whoever is better at talking does the talking.
       const options = (["persuasion", "negotiation"] as const).map(skill => ({ skill, odds: checkOdds(s, { skill, difficulty: "medium", faction: lm.faction }) }));
       const best = options.sort((a, b) => b.odds - a.odds)[0];
-      success = rng.float() * 100 < best.odds;
+      const r = resolveCheck(s, rng, best.odds, play);
+      success = r.success;
+      if (r.ace) applyAce(s, "talk", deltas);
       title = "Talking to Locals";
       text = render(s, success ? lm.talk.success : lm.talk.failure, ctx, skilledMember(s, best.skill)?.name);
       if (success) {
@@ -132,7 +158,9 @@ export function landmarkAction(s: GameState, action: LandmarkActionId, rng: Rng)
       break;
     }
     case "scavenge": {
-      success = rng.float() * 100 < checkOdds(s, { skill: "survival", difficulty: "medium" });
+      const r = resolveCheck(s, rng, checkOdds(s, { skill: "survival", difficulty: "medium" }), play);
+      success = r.success;
+      if (r.ace) applyAce(s, "scavenge", deltas);
       title = "Scavenging";
       text = render(s, success ? lm.scavenge.success : lm.scavenge.failure, ctx, skilledMember(s, "survival")?.name);
       if (success) {
