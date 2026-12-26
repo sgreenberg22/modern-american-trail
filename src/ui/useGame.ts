@@ -64,10 +64,20 @@ export function useGame() {
     setNewUnlocks(r.newUnlocks);
   }, [state]);
 
+  // A postcard from every paradise you reach, kept across runs.
+  const here = state && state.phase.kind === "town" && state.stopIndex > 0 ? state.stops[state.stopIndex].id : state && state.phase.kind === "over" && state.stops[state.stopIndex].kind === "goal" ? "vermont" : null;
+  useEffect(() => {
+    if (!here || metaRef.current.postcards.includes(here)) return;
+    const next = { ...metaRef.current, postcards: [...metaRef.current.postcards, here] };
+    metaRef.current = next;
+    write(META_KEY, JSON.stringify(next));
+    setMeta(next);
+  }, [here]);
+
   const dispatch = useCallback((action: Action) => send({ kind: "action", action }), []);
   const start = useCallback((opts: Omit<NewGameOptions, "seed"> & { seed?: string }) => {
     setNewUnlocks([]);
-    send({ kind: "replace", state: newGame({ seed: randomSeed(), ...opts }) });
+    send({ kind: "replace", state: newGame({ seed: randomSeed(), recentEvents: metaRef.current.recentEvents, ...opts }) });
   }, []);
   const startDaily = useCallback(() => {
     setNewUnlocks([]);

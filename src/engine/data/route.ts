@@ -28,7 +28,7 @@ export const MAJOR_STOPS: MajorStop[] = [
   { id: "richmond", short: "Richmond", name: "Confederate Memorial Highway (Virginia)", kind: "hostile", region: "south", lat: 37.541, lon: -77.436 },
   { id: "baltimore", short: "Baltimore", name: "Crab Cake Free State of Baltimore", kind: "paradise", region: "east", lat: 39.29, lon: -76.612 },
   { id: "philadelphia", short: "Philadelphia", name: "The Last Stand (Philadelphia)", kind: "paradise", region: "east", lat: 39.953, lon: -75.165 },
-  { id: "vermont", short: "Montpelier", name: "Safe Haven of Vermont", kind: "goal", region: "east", lat: 44.26, lon: -72.576 }
+  { id: "vermont", short: "Vermont", name: "Safe Haven of Vermont", kind: "goal", region: "east", lat: 44.26, lon: -72.576 }
 ];
 
 export const CHECKPOINT_NAMES = [

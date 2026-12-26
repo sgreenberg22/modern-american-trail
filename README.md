@@ -2,7 +2,9 @@
 
 A satirical Oregon Trail. Three friends escape the Liberal Paradise of Portland in a van and drive about 4,000 miles through a hostile regime, stopping at other safe havens, to reach the Safe Haven of Vermont. Manage food, cash, health and morale; make choices at checkpoints and roadside events; get at least one person across the state line.
 
-React + Vite + TypeScript, hosted on Cloudflare Pages (free tier). The game runs entirely in the browser; there is no server code.
+The game is 3D (Three.js through react-three-fiber), built for phones first, and runs entirely in the browser. There is no server code, no AI and no outside network calls: every line is hand-written.
+
+React + Vite + TypeScript, hosted on Cloudflare Pages (free tier).
 
 ## Quick start
 
@@ -26,64 +28,77 @@ npm run pages:dev    # builds, then `wrangler pages dev` at http://localhost:878
 | `npm run pages:dev` | Build and serve with Wrangler, as on Cloudflare |
 | `npm test` | Vitest engine tests |
 | `npm run validate` | Check event content (schema, effect bounds, chains, flags) and print a coverage report |
-| `npm run sim` | 10,000 seeded headless runs per difficulty with three bots; reports win rates against targets |
+| `npm run sim` | 10,000 seeded headless runs per difficulty with four bots; reports win rates against targets |
+| `npm run map` | Rebuild the 3D map data from US Census boundaries |
 | `npm run check` | Typecheck + validate + test |
 
-`npm run sim -- --runs 2000 --bot smart --difficulty normal` narrows a run. Add `--strict` to exit non-zero if the smart bot misses a target.
+`npm run sim -- --runs 2000 --bot casual --difficulty normal` narrows a run. Add `--strict` to exit non-zero if the casual bot misses a target.
 
 ## How it's built
 
 ```
 src/engine/        Pure game engine: no React, no Math.random, no DOM
   engine.ts        applyAction(state, action) reducer, newGame()
-  selectors.ts     Read-only queries (odds, prices, ETA) shared by UI, bots and tests
-  rng.ts           Seeded mulberry32; generator state lives in GameState.rng
-  save.ts          Versioned, zod-validated save format with a migration hook
-  content.ts       Content validator
-  config.ts        Difficulty settings and rules
-  data/            Route (real coordinates), characters, items, events
-src/ui/            React components; useGame() wires the engine to React
-scripts/           sim.ts, bots.ts, validate-content.ts
+  day.ts           A day on the road; encounter.ts: events; town.ts: stops
+  play.ts          Turns minigame scores into results
+  selectors.ts     Read-only queries shared by UI, bots and tests
+  save.ts          Versioned, validated saves with migrations (v3 and later load)
+  data/            Route, characters, items, events, decrees, hazards, talks, billboards, epilogues
+src/three/         The 3D layer, lazy-loaded
+  Stage.tsx        Canvas, camera, lights, stop scenes, driving and crate games
+  World.tsx        Scrolling road, seasons and weather; MapScene.tsx: the US map
+  models.ts        Every model, as lists of colored primitives; dioramas.ts: the 15 stops
+  cast.ts, spec.ts What to stage for a given game state (pure, no three.js)
+src/ui/            HUD, sheets, minigames, postcards, sound, settings, 2D fallback
+scripts/           sim.ts, bots.ts, validate-content.ts, build-map.ts
 ```
 
-**The engine is the game.** The UI only dispatches actions (`travel`, `choose`, `continue`, `buy`, `buyUpgrade`, `rest`, `leaveTown`) and renders state. The same reducer runs in the browser, the tests and the simulator. Given the same seed and actions, a run is identical everywhere.
+**The engine is the game.** The UI and the 3D scenes only dispatch actions and render state. Given the same seed and actions, a run is identical everywhere. Minigames hand a score from 0 to 1 to the engine as part of the action, so saves and tests still work.
 
-**Saves** contain game state only, never UI state. The game autosaves to `localStorage` after every action. Players can download a save file and load it from the title screen. Loading validates the whole file; saves from the pre-rebuild version are rejected with a clear message.
+**Graphics settings:** Full 3D, Light 3D (no shadows, less scenery, lower resolution) and 2D. Weak devices start on Light, devices without WebGL get 2D, resolution drops by itself if frames do, and reduced-motion settings are honored.
 
 ## How a run works
 
-You start in Portland with a van, three travelers, some food, gas and cash, and drive about 4,000 miles to Vermont.
+You start in Portland with a van, three travelers and some supplies, and drive about 4,000 miles to Vermont. A run takes roughly 25 minutes. One survivor is enough to win.
 
-- **Pace and rations** trade speed against health, morale, food and gas.
-- **The van** burns gas (25 gal tank, about 24 mpg) and wears down. Below 30% it can break down; at 0% it crawls. Run out of gas and you're on foot until you find a way to get more.
-- **Paradises** (Seattle, Twin Cities, Madison, Chicago, Baltimore, Philadelphia) are safe stops with a market that has its own stock and stable prices, a garage, upgrades, and a safe house to rest in. You can also stay for good, which ends the run with a partial score.
-- **Landmarks** (Boise, Helena, Bismarck, Indianapolis, Louisville, Charleston, Richmond) are hostile stops. They have an overpriced gas station, and you can do two of: talk to locals, scavenge, pick up odd jobs, lay low, or take a motel room.
-- **Heat** rises at checkpoints and from risky choices, and cools over time. At 60 you're wanted: checkpoints get harder and pursuit events start. At 100 you're arrested; you can post bail, use a lawyer, try to escape, or wait it out.
-- **Conditions** (injured, sick, exhausted) drain people and lower the odds of checks they make. Medkits, antibiotics and rest treat them.
-- **Factions** (Resistance, Faithful, Militia) remember you. Reputation shifts odds, prices and donations.
-- **Weather** follows region and season, so a fall departure meets snow in the mountains.
+- **Travel setting:** Scenic heals people and spares the van, Steady is normal, Floor it is 30% faster and wears everything out.
+- **Decrees:** each run has one regime decree that bends a rule.
+- **Paradises** have a market, a garage and a safe house. **Landmarks** give you two of: talk, scavenge, odd jobs, lie low, motel. One button fills up for the next stretch.
+- **Road hazards** can be dodged by hand or left to the odds.
+- **Heat** rises at checkpoints. At 60 you're wanted; at 100 you're arrested.
+- **Factions** (Resistance, Faithful, Militia) remember you.
 
-Eight endings: everyone makes it, some make it, one makes it, settling down early, detained, starved, worn down, and lost. Runs earn a score; Hard is worth 2.5×.
+**Minigames:** Take the Wheel (dodging), Beat the Beagle (hiding contraband), What's in the Box (scavenging), Talk Your Way Past (checkpoint small talk) and Patch the Van (matching parts). All are optional. A score of 50% succeeds without a roll and 85% earns a bonus. Below that you get the same roll you'd have had by skipping. A party member with the right skill makes the game easier.
 
-Between runs, five characters and four starting kits unlock (reach Chicago, escape jail, win on Normal, and so on). The **Daily Run** gives everyone the same seed, party and month each UTC day, and produces a shareable result.
+**Second chances:** shortages are flagged before they're fatal, and the hotline brings supplies once between paradises. The first time each person would die, they hang on. No single event kills someone in decent shape, and the first failed jailbreak is a final warning.
 
 ## Balance
 
-Tuned with `npm run sim` (10,000 runs per difficulty). The **smart** bot plays like a careful player using only what's on screen, including the displayed odds. **Casual** approximates a first-timer who keeps food and gas stocked but ignores pace, rations and landmarks. **Random** is a floor.
+Tuned with `npm run sim`. **Casual** is a first-timer who skips every minigame and never changes the travel setting; the targets are set for them. **Smart** plays carefully. **Tapper** presses the big buttons and picks event choices at random. Before is the previous release.
 
-| Difficulty | Target | Smart | Casual | Random |
-|---|---|---|---|---|
-| Easy | ~60% | 59.1% | 31.8% | 0.6% |
-| Normal | 30–40% | 33.8% | 11.8% | 0.0% |
-| Hard | 10–15% | 12.8% | 3.6% | 0.0% |
+| Difficulty | Casual target | Casual before | Casual now | Smart now | Tapper now |
+|---|---|---|---|---|---|
+| Easy | 80–90% | 32.2% | 86.6% | 98.4% | 51.9% |
+| Normal | 60–70% | 11.3% | 62.7% | 89.5% | 26.5% |
+| Hard | 25–35% | 4.0% | 34.6% | 63.7% | 7.5% |
 
-Careful players mostly lose to wear; careless ones mostly starve. Winning runs take about 48–53 days.
+Winning runs take about 32–38 days, down from about 46–53.
 
-## Adding events
+## Content
 
-Events live in `src/engine/data/events.ts`. Each has an `id`, `where` (`road`, `paradise`, or `chain` for quest beats reached only via `next`), optional `regions` and `conditions`, `tags`, and up to four `choices`. A choice can require a skill, cost money, roll a skill check (`check` + `success`/`failure` outcomes), or have plain weighted `outcomes`. Outcomes carry `effects`, can set or clear flags, and can queue the next beat of a chain with `next`.
+All content is data in `src/engine/data/`, checked by `npm run validate` and the tests:
 
-Text tokens: `{stop}`, `{leader}`, `{member}`, `{skilled}`. Run `npm run validate` after editing; the tests also run it.
+- **Events** (`events/`): 309, including 12 quest chains of 3–4 beats. A run shows about 20.
+- **Decrees** 16, **road hazards** 9, **checkpoint conversations** 26, **items** 60, plus billboards, headlines, party banter, reactions and epilogues.
+- **Staying fresh:** the game remembers the last 150 events you saw across runs and makes them about 16 times less likely.
+
+An event has an `id`, `where` (`road`, `paradise`, or `chain` for beats reached only via `next`), optional `regions` and `conditions`, `tags`, and up to four `choices`. A choice can require a skill or item, cost something, roll a `check`, or have weighted `outcomes`. Text tokens: `{stop}`, `{leader}`, `{member}`, `{skilled}`. Read `docs/tone.md` before writing any. New events are staged in 3D automatically from their text; override the cast in `src/three/cast.ts`.
+
+## Assets
+
+- **Models, art and sound:** original, made in code. No downloaded files.
+- **Map:** US Census Bureau boundaries (public domain) from the `us-atlas` package.
+- **Font:** Overpass, SIL Open Font License, bundled from `@fontsource-variable/overpass`.
 
 ## Deploying
 
@@ -93,4 +108,4 @@ Build settings: build command `npm run build`, output directory `dist`. `wrangle
 
 ### Environment variables
 
-None are required right now; the game has no server code. `OPENROUTER_API_KEY` can stay set in the dashboard. It will be used again when optional AI flavor text returns in Phase 3.
+None. If `OPENROUTER_API_KEY` is still set in the Cloudflare dashboard, nothing reads it and it can be deleted.

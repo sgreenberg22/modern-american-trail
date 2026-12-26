@@ -13,7 +13,7 @@ function arg(name: string, fallback: string): string {
 
 const runs = Number(arg("runs", "10000"));
 const botArg = arg("bot", "all");
-const bots: BotName[] = botArg === "all" ? ["smart", "casual", "random"] : [botArg as BotName];
+const bots: BotName[] = botArg === "all" ? ["smart", "casual", "tapper", "random"] : [botArg as BotName];
 const diffArg = arg("difficulty", "all");
 const difficulties: Difficulty[] = diffArg === "all" ? ["easy", "normal", "hard"] : [diffArg as Difficulty];
 
@@ -49,5 +49,5 @@ for (const bot of bots) {
     );
   }
 }
-console.log("\nTargets apply to the casual bot (a first-timer who skips every minigame). Smart is a careful player; random is a floor.\nMinutes are estimated from what a winning run contains: 6s per drive, 24s per event, 40s per stop, 25s per minigame (about 5).");
+console.log("\nTargets apply to the casual bot (a first-timer who skips every minigame). Smart is a careful player; tapper only presses the big buttons and picks event choices at random; random is a floor.\nMinutes are estimated from what a winning run contains: 6s per drive, 24s per event, 40s per stop, 25s per minigame (about 5).");
 if (process.argv.includes("--strict") && outOfTarget) process.exit(1);

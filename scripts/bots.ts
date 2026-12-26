@@ -6,8 +6,9 @@ import {
   shopPrice, UPGRADES, VAN, type Action, type Effects, type GameState, type Outcome
 } from "../src/engine";
 import { Rng } from "../src/engine/rng";
+import { stockUpPlan } from "../src/ui/plan";
 
-export type BotName = "smart" | "casual" | "random";
+export type BotName = "smart" | "casual" | "tapper" | "random";
 export type Bot = (s: GameState, rng: Rng) => Action;
 
 const daysToTown = (s: GameState) => milesToNextTown(s) / Math.max(1, expectedMilesPerDay(s));
@@ -174,7 +175,18 @@ export const casualBot: Bot = (s, rng) => {
   return { type: "leaveTown" };
 };
 
-export const BOTS: Record<BotName, Bot> = { smart: smartBot, casual: casualBot, random: randomBot };
+/**
+ * Someone who only taps the big buttons: fills up when offered, calls the hotline,
+ * never opens another tab, and picks event choices at random.
+ */
+export const tapperBot: Bot = (s, rng) => {
+  if (s.phase.kind === "outcome") return { type: "continue" };
+  if (s.phase.kind === "event") return randomBot(s, rng);
+  if (s.phase.kind === "road") return shortage(s)?.canCall ? { type: "sos" } : { type: "travel" };
+  return stockUpPlan(s).actions[0] ?? { type: "leaveTown" };
+};
+
+export const BOTS: Record<BotName, Bot> = { smart: smartBot, casual: casualBot, tapper: tapperBot, random: randomBot };
 
 export interface RunResult {
   win: boolean; ending: string; days: number; cause?: string; survivors: number; eventsSeen: number;
